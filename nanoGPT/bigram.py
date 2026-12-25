@@ -108,8 +108,8 @@ print(logits.shape)  # (B,T,C)
 optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
 for iter in range(max_iters):
     if iter % eval_interval == 0:
-        loss=estimate_loss()
-        print(f"Step: {iter} train_loss:{loss['train']} val_loss:{loss['val']}")
+        losses=estimate_loss()
+        print(f"Step: {iter} train_loss:{losses['train']} val_loss:{losses['val']}")
     x,y=gen_batch('train')
     logits,loss=model(x,y)
     optimizer.zero_grad(set_to_none=True)
