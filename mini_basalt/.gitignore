@@ -1,0 +1,53 @@
+# Python caches & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# CMake / C++ build artifacts
+build/
+sim/build/
+*.o
+*.so
+*.dylib
+*.a
+
+# Model weights, caches, and large binary artifacts (never commit)
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.gguf
+*.npy
+*.npz
+*.parquet
+.cache/
+models/
+weights/
+checkpoints/
+
+# Profiling outputs and heavy raw experiment artifacts
+profiling/*.nsys-rep
+profiling/*.ncu-rep
+profiling/*.ncu-repz
+profiling/*.sqlite
+profiling/*.qdrep
+*.nsys-rep
+*.ncu-rep
+*.ncu-repz
+*.sqlite
+
+# Raw data & generated figures (keep directory structure only)
+results/raw/*
+!results/raw/.gitkeep
+results/figures/*
+!results/figures/.gitkeep
+
+# Temporary logs & editor files
+*.log
+*.tmp
+.DS_Store

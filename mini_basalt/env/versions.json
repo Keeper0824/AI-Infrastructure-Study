@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "collected_at_utc": "2026-12-25T13:17:26.973556+00:00",
+  "host": {
+    "hostname": "sun",
+    "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+    "system": "Linux",
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "machine": "x86_64",
+    "cwd": "/mnt/e/Visual Studio code/2026_code/AI Infra/mini_basalt",
+    "cwd_is_windows_mount": true,
+    "conda_default_env": null
+  },
+  "python": {
+    "version": "3.12.16",
+    "implementation": "CPython",
+    "executable": "/home/sun/miniconda3/envs/ai-infra/bin/python"
+  },
+  "git": {
+    "commit": "6dc157d25336cc4e1b79459262ab645663a72feb",
+    "short_commit": "6dc157d",
+    "branch": "main",
+    "is_dirty": true
+  },
+  "gpu": {
+    "cuda_available": true,
+    "torch_cuda_version": "13.0",
+    "cudnn_version": 92400,
+    "nvcc_version": null,
+    "driver_version": "617.42",
+    "device_count": 1,
+    "devices": [
+      {
+        "index": 0,
+        "name": "NVIDIA GeForce RTX 5070 Ti",
+        "total_memory_bytes": 17066033152,
+        "total_memory_mib": 16275.44,
+        "total_memory_gib": 15.89,
+        "compute_capability": [
+          12,
+          0
+        ],
+        "sm_arch": "sm_120",
+        "multi_processor_count": 70
+      }
+    ]
+  },
+  "modules": {
+    "torch": {
+      "installed": true,
+      "version": "2.14.0+cu130",
+      "file": "/home/sun/miniconda3/envs/ai-infra/lib/python3.12/site-packages/torch/__init__.py"
+    },
+    "triton": {
+      "installed": true,
+      "version": "3.8.0",
+      "file": "/home/sun/miniconda3/envs/ai-infra/lib/python3.12/site-packages/triton/__init__.py"
+    },
+    "vllm": {
+      "installed": true,
+      "version": "0.33.0",
+      "file": "/home/sun/miniconda3/envs/ai-infra/lib/python3.12/site-packages/vllm/__init__.py"
+    },
+    "transformers": {
+      "installed": true,
+      "version": "5.20.2",
+      "file": "/home/sun/miniconda3/envs/ai-infra/lib/python3.12/site-packages/transformers/__init__.py"
+    },
+    "numpy": {
+      "installed": true,
+      "version": "2.3.5",
+      "file": "/home/sun/miniconda3/envs/ai-infra/lib/python3.12/site-packages/numpy/__init__.py"
+    },
+    "yaml": {
+      "installed": true,
+      "version": "6.0.3",
+      "file": "/home/sun/miniconda3/envs/ai-infra/lib/python3.12/site-packages/yaml/__init__.py"
+    },
+    "pytest": {
+      "installed": true,
+      "version": "9.2.0",
+      "file": "/home/sun/miniconda3/envs/ai-infra/lib/python3.12/site-packages/pytest/__init__.py"
+    },
+    "matplotlib": {
+      "installed": true,
+      "version": "3.11.2",
+      "file": "/home/sun/miniconda3/envs/ai-infra/lib/python3.12/site-packages/matplotlib/__init__.py"
+    },
+    "flashinfer": {
+      "installed": true,
+      "version": "0.7.2.post1",
+      "file": "/home/sun/miniconda3/envs/ai-infra/lib/python3.12/site-packages/flashinfer/__init__.py"
+    }
+  }
+}

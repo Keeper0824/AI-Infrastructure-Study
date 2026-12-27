@@ -1,0 +1,57 @@
+# 统一实验扫描矩阵配置（对应规划 2.3 节最小可交付矩阵）
+
+seed: 42
+
+model:
+  name: ibm-granite/granite-3.0-1b-a400m-base
+  revision: d91cbed802d85eb1b32374623331f6ab2b37403a
+  tokenizer_revision: d91cbed802d85eb1b32374623331f6ab2b37403a
+  dtype: bfloat16
+  temperature: 0.0
+  max_model_len: 4096
+
+lengths:
+  # 输入 {128, 512, 2048} x 固定输出 32
+  prefill_sweep:
+    input_lens: [128, 512, 2048]
+    output_len: 32
+    concurrency: 1
+  # 固定输入 512 x 输出 {32, 128}
+  decode_sweep:
+    input_len: 512
+    output_lens: [32, 128]
+    concurrency: 1
+
+concurrency:
+  input_len: 512
+  output_len: 32
+  p0_levels: [1, 2, 4]
+  extended_levels: [8]
+
+budgets:
+  # 全模型专家池预算（MiB），单专家 BF16 = 3 MiB
+  # 对应常驻槽数 floor(budget / 3) = 85 / 170 / 341
+  full_model_mib: [256, 512, 1024]
+  full_model_baselines_mib: [0, 2304]
+  extended_full_model_mib: [1536, 2304]
+  temp_slots: 2
+
+single_layer:
+  target_layer: 12
+  # 单层 32 专家 = 96 MiB，故单层使用槽位档位而非 256 MiB
+  resident_slots: [0, 8, 16, 32]
+  temp_slots: 2
+  token_batches: [1, 4, 16, 64]
+
+flash_attention_sweep:
+  batch_size: 2
+  num_heads: 8
+  dtype: float16
+  causal: true
+  head_dims: [64, 128]
+  seq_lens: [512, 1024, 2048, 4096, 8192, 16384]
+
+timing:
+  warmup_rounds: 2
+  measured_rounds: 5
+  interleaved: true

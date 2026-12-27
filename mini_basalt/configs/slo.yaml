@@ -1,0 +1,30 @@
+# 冻结服务 SLO 与准入控制配置（对应规划题 10 / 题 12）
+
+seed: 42
+
+model:
+  name: ibm-granite/granite-3.0-1b-a400m-base
+  revision: d91cbed802d85eb1b32374623331f6ab2b37403a
+  dtype: bfloat16
+
+server:
+  base_url: http://127.0.0.1:8000/v1
+  timeout_s: 30.0
+
+slo:
+  ttft_max_s: 1.0
+  tpot_max_ms: 80.0
+  max_error_rate: 0.0
+
+overload_sweep:
+  # 相对题 10 稳态吞吐的开环到达率倍率
+  arrival_rate_multipliers: [0.5, 0.8, 1.0, 1.2]
+  prompt_len: 512
+  output_len: 32
+  window_s: 60.0
+
+admission:
+  enabled: true
+  max_in_flight: 4
+  max_queue_size: 8
+  queue_timeout_s: 10.0

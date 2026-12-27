@@ -1,0 +1,53 @@
+# 阶段 2 · 题 05（vLLM V1 端到端冒烟与探针）冻结配置
+# 对应规划 2.3 节与 3.2 节题 05
+
+experiment: q05_smoke_v1
+seed: 42
+
+model:
+  name: ibm-granite/granite-3.0-1b-a400m-base
+  revision: d91cbed802d85eb1b32374623331f6ab2b37403a
+  tokenizer_revision: d91cbed802d85eb1b32374623331f6ab2b37403a
+  dtype: bfloat16
+  enforce_eager: true
+  max_model_len: 512
+  max_num_seqs: 1
+  enable_prefix_caching: false
+  gpu_memory_utilization: 0.70
+
+hardware:
+  target_gpu: NVIDIA GeForce RTX 5070 Ti
+  compute_capability: sm_120
+  vram_gib: 16
+
+input:
+  prompt_len: 128
+  seed_text: "Explain how an expert cache works on a single GPU with bounded VRAM. "
+  token_file: results/raw/05/smoke_input_128.json
+
+generation:
+  max_new_tokens: 4
+  temperature: 0.0
+  ignore_eos: true
+
+probe:
+  enabled: false
+  events_file: results/raw/05/probe_events.jsonl
+
+serve_precheck:
+  host: 127.0.0.1
+  port: 8000
+  max_model_len: 4096
+  max_num_seqs: 4
+
+tolerances:
+  fp32:
+    atol: 1.0e-5
+    rtol: 1.0e-4
+  bf16:
+    atol: 2.0e-2
+    rtol: 2.0e-2
+
+output:
+  dir: results/raw/05
+  summary_file: smoke.json
