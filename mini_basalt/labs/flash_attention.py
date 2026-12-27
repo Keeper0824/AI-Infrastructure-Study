@@ -108,73 +108,80 @@ def _flash_attn_fwd_kernel(
        - 越界 K 位置分数必须屏蔽为 `-inf`；同时防范越界 Q 行或全屏蔽行出现 `-inf - (-inf)` 或 `0 / 0` 产生 `NaN`。
     6. 验收标准：见 `实习规划.md` 题 01 Part B 与 `tests/test_flash_attn.py`。
     """
-    start_m = tl.program_id(0) * BLOCK_M
+    # pass  # TODO(Q01-FA-1): Implement Triton FlashAttention Forward kernel body
+    pid_m = tl.program_id(0)
     pid_bh = tl.program_id(1)
-    batch = pid_bh // H_Q
-    h_q = pid_bh % H_Q
-    h_kv = h_q // (H_Q // H_KV)
+    batch_idx = pid_bh // H_Q
+    head_idx = pid_bh % H_Q
+    kv_head_idx = head_idx // (H_Q // H_KV)
 
-    Q_ptr += batch * stride_qb + h_q * stride_qh
-    K_ptr += batch * stride_kb + h_kv * stride_kh
-    V_ptr += batch * stride_vb + h_kv * stride_vh
-    O_ptr += batch * stride_ob + h_q * stride_oh
-    rows = start_m + tl.arange(0, BLOCK_M)
-    cols = tl.arange(0, BLOCK_N)
-    dims = tl.arange(0, HEAD_DIM)
-    q = tl.load(
-        Q_ptr + rows[:, None] * stride_qm + dims[None, :] * stride_qd,
-        mask=rows[:, None] < N_CTX, other=0.0,
-    )
-    m_i = tl.full((BLOCK_M,), -float("inf"), tl.float32)
-    l_i = tl.zeros((BLOCK_M,), tl.float32)
-    acc = tl.zeros((BLOCK_M, HEAD_DIM), tl.float32)
+    Q_ptr=Q_ptr + batch_idx * stride_qb + head_idx * stride_qh
+    K_ptr=K_ptr + batch_idx * stride_kb + kv_head_idx * stride_kh
+    V_ptr=V_ptr + batch_idx * stride_vb + kv_head_idx * stride_vh
+    O_ptr=O_ptr + batch_idx * stride_ob + head_idx * stride_oh
+    
+    offset_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    offset_d = tl.arange(0, HEAD_DIM)
+    Q_ptrs = Q_ptr + offset_m[:, None] * stride_qm + offset_d[None, :] * stride_qd
+    q = tl.load(Q_ptrs, mask=offset_m[:, None] < N_CTX, other=0.0)
+
+    m,l,acc,a = tl.full([BLOCK_M],float('-inf'), dtype=tl.float32), \
+        tl.zeros([BLOCK_M], dtype=tl.float32), \
+            tl.zeros([BLOCK_M, HEAD_DIM], dtype=tl.float32), \
+                tl.zeros([BLOCK_M], dtype=tl.float32)
+
     scale = SM_SCALE * 1.4426950408889634
-
-    # 将完整可见块与对角线或序列尾块分开，前缀循环无需逐元素屏蔽分数。
+    i = tl.minimum(N_CTX, (pid_m + 1) * BLOCK_M) if IS_CAUSAL else N_CTX 
+    prefix_end=pid_m*BLOCK_M//BLOCK_N*BLOCK_N if IS_CAUSAL else 0
     if IS_CAUSAL:
-        prefix_end = start_m // BLOCK_N * BLOCK_N
-        end = tl.minimum(start_m + BLOCK_M, N_CTX)
+        for start_n in range(0, prefix_end, BLOCK_N):
+            offset_n = start_n + tl.arange(0, BLOCK_N)
+            K_ptrs = K_ptr + offset_n[:, None] * stride_kn + offset_d[None, :] * stride_kd
+            V_ptrs = V_ptr + offset_n[:, None] * stride_vn + offset_d[None, :] * stride_vd
+            k = tl.load(K_ptrs)
+            v = tl.load(V_ptrs)
+            score = tl.dot(q, tl.trans(k)) * scale
+            m_old = m
+            m = tl.maximum(tl.max(score, axis=1), m)
+            p = tl.exp2(score - m[:, None])
+            a = tl.exp2(m_old - m)
+            l = tl.sum(p, axis=1)+l*a
+            acc = acc*a[:, None] + tl.dot(p.to(v.dtype), v)
+
+        for start_n in range(prefix_end, i, BLOCK_N):
+            offset_n = start_n + tl.arange(0, BLOCK_N)
+            K_ptrs = K_ptr + offset_n[:, None] * stride_kn + offset_d[None, :] * stride_kd
+            V_ptrs = V_ptr + offset_n[:, None] * stride_vn + offset_d[None, :] * stride_vd
+            k = tl.load(K_ptrs, mask=offset_n[:, None] < N_CTX, other=0.0)
+            v = tl.load(V_ptrs, mask=offset_n[:, None] < N_CTX, other=0.0)
+            score = tl.dot(q, tl.trans(k)) * scale
+            causal_mask = (offset_n[None, :] <= offset_m[:, None]) & (offset_n[None, :] < N_CTX)
+            score = tl.where(causal_mask, score, float('-inf'))
+            m_old = m
+            m = tl.maximum(tl.max(score, axis=1), m)
+            p = tl.exp2(score - m[:, None])
+            a = tl.exp2(m_old - m)
+            l = tl.sum(p, axis=1)+l*a
+            acc = acc*a[:, None] + tl.dot(p.to(v.dtype), v)
+
     else:
-        prefix_end = N_CTX // BLOCK_N * BLOCK_N
-        end = N_CTX
+        for start_n in range(0, i, BLOCK_N):
+            offset_n = start_n + tl.arange(0, BLOCK_N)
+            K_ptrs = K_ptr + offset_n[:, None] * stride_kn + offset_d[None, :] * stride_kd
+            V_ptrs = V_ptr + offset_n[:, None] * stride_vn + offset_d[None, :] * stride_vd
+            k = tl.load(K_ptrs, mask=offset_n[:, None] < N_CTX, other=0.0)
+            v = tl.load(V_ptrs, mask=offset_n[:, None] < N_CTX, other=0.0)
+            score = tl.dot(q, tl.trans(k)) * scale
+            score = tl.where(offset_n[None, :] < N_CTX, score, float('-inf'))
+            m_old = m
+            m = tl.maximum(tl.max(score, axis=1), m)
+            p = tl.exp2(score - m[:, None])
+            a = tl.exp2(m_old - m)
+            l = tl.sum(p, axis=1)+l*a
+            acc = acc*a[:, None] + tl.dot(p.to(v.dtype), v)
 
-    for stage in tl.static_range(2):
-        if stage == 0:
-            lo, hi = 0, prefix_end
-        else:
-            lo, hi = prefix_end, end
-        for start_n in range(lo, hi, BLOCK_N):
-            keys = start_n + cols
-            valid = keys < N_CTX
-            k = tl.load(
-                K_ptr + keys[:, None] * stride_kn + dims[None, :] * stride_kd,
-                mask=valid[:, None], other=0.0,
-            )
-            scores = tl.dot(q, tl.trans(k), input_precision="ieee") * scale
-            if stage == 1:
-                if IS_CAUSAL:
-                    visible = valid[None, :] & (keys[None, :] <= rows[:, None])
-                else:
-                    visible = valid[None, :]
-                scores = tl.where(visible, scores, -float("inf"))
-
-            # 补零的 Q 行也可见第一个 K，避免空行归一化，最终仅写回有效行。
-            m_new = tl.maximum(m_i, tl.max(scores, axis=1))
-            alpha = tl.exp2(m_i - m_new)
-            p = tl.exp2(scores - m_new[:, None])
-            l_i = l_i * alpha + tl.sum(p, axis=1)
-            v = tl.load(
-                V_ptr + keys[:, None] * stride_vn + dims[None, :] * stride_vd,
-                mask=valid[:, None], other=0.0,
-            )
-            acc = tl.dot(p.to(v.dtype), v, acc * alpha[:, None], input_precision="ieee")
-            m_i = m_new
-
-    out = acc / l_i[:, None]
-    tl.store(
-        O_ptr + rows[:, None] * stride_om + dims[None, :] * stride_od,
-        out.to(O_ptr.dtype.element_ty), mask=rows[:, None] < N_CTX,
-    )
+    O_ptrs = O_ptr + offset_m[:, None] * stride_om + offset_d[None, :] * stride_od
+    tl.store(O_ptrs, (acc / l[:, None]).to(O_ptr.dtype.element_ty), mask=offset_m[:, None] < N_CTX)
 
 
 def triton_flash_attention_fwd(
@@ -203,9 +210,56 @@ def triton_flash_attention_fwd(
     5. 验收标准：覆盖 `N in {64, 128, 257, 512, 1023, 2048}`, `D in {64, 128}`,
        `causal in {True, False}`, MHA & GQA；详见 `tests/test_flash_attn.py`。
     """
-    raise NotImplementedError(
-        "TODO(Q01-FA-2): Validate inputs, configure 2D Triton grid, and launch _flash_attn_fwd_kernel"
+    # raise NotImplementedError(
+    #     "TODO(Q01-FA-2): Validate inputs, configure 2D Triton grid, and launch _flash_attn_fwd_kernel"
+    # )
+    if tl is None:
+        raise RuntimeError("Triton is not available. Please install Triton to run this kernel.")
+    if 'cuda' not in q.device.type or 'cuda' not in k.device.type or 'cuda' not in v.device.type:
+        raise RuntimeError("This kernel must be run on a CUDA device.")
+    if q.ndim != 4 or k.ndim != 4 or v.ndim != 4:
+        raise ValueError("All input tensors must be 4D.")
+    if k.shape != v.shape:
+        raise ValueError("K and V tensors must have the same shape.")
+    Bq, Hq, Nq, Dq = q.shape
+    Bk, Hk, Nk, Dk = k.shape
+    Bv, Hv, Nv, Dv = v.shape
+    if Bq != Bk or Bq != Bv or Hq % Hk != 0 or Dq != Dk or Dq != Dv or Nv != Nk or Nq != Nk:
+        raise ValueError("Batch sizes of Q, K, and V must match.")
+    if Hq % Hk != 0:
+        raise ValueError("H_q must be divisible by H_kv.")
+    if Dq not in {32, 64, 128}:
+        raise ValueError("Head dimension D must be one of {32, 64, 128}.")
+    if q.dtype not in {torch.float16, torch.bfloat16, torch.float32} or \
+    k.dtype not in {torch.float16, torch.bfloat16, torch.float32} or \
+        v.dtype not in {torch.float16, torch.bfloat16, torch.float32} or \
+        q.dtype != k.dtype or q.dtype != v.dtype:
+        raise ValueError("All tensors must be on the same CUDA device.")
+
+    if sm_scale is None:
+        sm_scale = 1.0 / math.sqrt(Dq)
+
+    o = torch.empty_like(q)
+
+    BLOCK_M = 64
+    BLOCK_N = 64 if Dq <= 64 else 32
+
+    grid = (triton.cdiv(Nq, BLOCK_M), Bq * Hq)
+
+    _flash_attn_fwd_kernel[grid](
+        q,k,v,o,
+        q.stride(0), q.stride(1), q.stride(2), q.stride(3),
+        k.stride(0), k.stride(1), k.stride(2), k.stride(3),
+        v.stride(0), v.stride(1), v.stride(2), v.stride(3),
+        o.stride(0), o.stride(1), o.stride(2), o.stride(3),
+        Hq, Hk, Nq, sm_scale,
+        HEAD_DIM=Dq,
+        BLOCK_M=BLOCK_M,
+        BLOCK_N=BLOCK_N,
+        IS_CAUSAL=causal,
     )
+
+    return o
 
 
 # ---------------------------------------------------------------------------
