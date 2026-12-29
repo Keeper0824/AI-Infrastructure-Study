@@ -142,9 +142,10 @@ def _flash_attn_fwd_kernel(
             v = tl.load(V_ptrs)
             score = tl.dot(q, tl.trans(k)) * scale
             m_old = m
-            m = tl.maximum(tl.max(score, axis=1), m)
-            p = tl.exp2(score - m[:, None])
-            a = tl.exp2(m_old - m)
+            m = tl.maximum(tl.max(score, axis=1), m_old)
+            m_safe = tl.where(m == float('-inf'), 0.0, m)
+            p = tl.exp2(score - m_safe[:, None])
+            a = tl.where(m_old == float('-inf'), 0.0, tl.exp2(m_old - m_safe))
             l = tl.sum(p, axis=1)+l*a
             acc = acc*a[:, None] + tl.dot(p.to(v.dtype), v)
 
@@ -158,9 +159,10 @@ def _flash_attn_fwd_kernel(
             causal_mask = (offset_n[None, :] <= offset_m[:, None]) & (offset_n[None, :] < N_CTX)
             score = tl.where(causal_mask, score, float('-inf'))
             m_old = m
-            m = tl.maximum(tl.max(score, axis=1), m)
-            p = tl.exp2(score - m[:, None])
-            a = tl.exp2(m_old - m)
+            m = tl.maximum(tl.max(score, axis=1), m_old)
+            m_safe = tl.where(m == float('-inf'), 0.0, m)
+            p = tl.exp2(score - m_safe[:, None])
+            a = tl.where(m_old == float('-inf'), 0.0, tl.exp2(m_old - m_safe))
             l = tl.sum(p, axis=1)+l*a
             acc = acc*a[:, None] + tl.dot(p.to(v.dtype), v)
 
@@ -174,15 +176,17 @@ def _flash_attn_fwd_kernel(
             score = tl.dot(q, tl.trans(k)) * scale
             score = tl.where(offset_n[None, :] < N_CTX, score, float('-inf'))
             m_old = m
-            m = tl.maximum(tl.max(score, axis=1), m)
-            p = tl.exp2(score - m[:, None])
-            a = tl.exp2(m_old - m)
+            m = tl.maximum(tl.max(score, axis=1), m_old)
+            m_safe = tl.where(m == float('-inf'), 0.0, m)
+            p = tl.exp2(score - m_safe[:, None])
+            a = tl.where(m_old == float('-inf'), 0.0, tl.exp2(m_old - m_safe))
             l = tl.sum(p, axis=1)+l*a
             acc = acc*a[:, None] + tl.dot(p.to(v.dtype), v)
 
     O_ptrs = O_ptr + offset_m[:, None] * stride_om + offset_d[None, :] * stride_od
-    tl.store(O_ptrs, (acc / l[:, None]).to(O_ptr.dtype.element_ty), mask=offset_m[:, None] < N_CTX)
-
+    l_safe = tl.where(l > 0.0, l, 1.0)
+    out = tl.where(l[:, None] > 0.0, acc / l_safe[:, None], 0.0)
+    tl.store(O_ptrs, out.to(O_ptr.dtype.element_ty), mask=offset_m[:, None] < N_CTX)
 
 def triton_flash_attention_fwd(
     q: torch.Tensor,
@@ -226,15 +230,15 @@ def triton_flash_attention_fwd(
     Bv, Hv, Nv, Dv = v.shape
     if Bq != Bk or Bq != Bv or Hq % Hk != 0 or Dq != Dk or Dq != Dv or Nv != Nk or Nq != Nk:
         raise ValueError("Batch sizes of Q, K, and V must match.")
-    if Hq % Hk != 0:
-        raise ValueError("H_q must be divisible by H_kv.")
+    if q.device != k.device or q.device != v.device:
+        raise ValueError("All tensors must be on the same CUDA device.")
     if Dq not in {32, 64, 128}:
         raise ValueError("Head dimension D must be one of {32, 64, 128}.")
     if q.dtype not in {torch.float16, torch.bfloat16, torch.float32} or \
     k.dtype not in {torch.float16, torch.bfloat16, torch.float32} or \
         v.dtype not in {torch.float16, torch.bfloat16, torch.float32} or \
         q.dtype != k.dtype or q.dtype != v.dtype:
-        raise ValueError("All tensors must be on the same CUDA device.")
+        raise ValueError("All tensors must have the same dtype, which must be one of {float16, bfloat16, float32}.")
 
     if sm_scale is None:
         sm_scale = 1.0 / math.sqrt(Dq)

@@ -165,7 +165,7 @@ def granite_3_0_1b_a400m_spec(
         num_kv_heads=8 if num_kv_heads is None else int(num_kv_heads),
         head_dim=64,
         ffn_hidden_size=512,
-        vocab_size=49155,
+        vocab_size=49152,
         dtype_bytes=int(dtype_bytes),
         tie_word_embeddings=True,
         has_bias=False,
@@ -257,10 +257,37 @@ def layer_flops(
     5. `total_flops` 必须严格等于前四项分项之和。
     6. 验收标准：见 `实习规划.md` 题 03 与 `tests/test_ledger.py`。
     """
-    raise NotImplementedError(
-        "TODO(Q03-LEDGER-1): Compute per-component matrix FLOPs (qkv_o_proj, attention, ffn_or_moe, lm_head, total_flops)"
-    )
+    # raise NotImplementedError(
+    #     "TODO(Q03-LEDGER-1): Compute per-component matrix FLOPs (qkv_o_proj, attention, ffn_or_moe, lm_head, total_flops)"
+    # )
+    q_o_proj_flops = 2 * 2 * spec.num_layers * seq_len * batch_size * spec.hidden_size * spec.head_dim * spec.num_q_heads
+    kv_proj_flops = 2 * 2 * spec.num_layers * seq_len * batch_size * spec.hidden_size * spec.head_dim * spec.num_kv_heads
+    qkv_o_proj_flops = q_o_proj_flops + kv_proj_flops
+    attention_flops = 2 * spec.num_layers * seq_len * batch_size * \
+        (spec.num_q_heads * spec.head_dim) * (past_len + seq_len) + \
+            2 * spec.num_layers * seq_len * batch_size * \
+                (spec.num_q_heads * spec.head_dim) * (past_len + seq_len)
 
+    if spec.is_moe:
+        ffn_or_moe_flops = 2 * spec.num_layers * seq_len * batch_size * spec.hidden_size * spec.ffn_hidden_size * 3 * spec.top_k + \
+            2 * spec.num_layers * seq_len * batch_size * spec.hidden_size * spec.num_experts
+    else:
+        ffn_or_moe_flops = 2 * spec.num_layers * seq_len * batch_size * spec.hidden_size * spec.ffn_hidden_size * 3
+
+    if lm_head_last_token_only:
+        lm_head_flops = 2 * batch_size * spec.hidden_size * spec.vocab_size # 1*H*V
+    else:
+        lm_head_flops = 2 * seq_len * batch_size * spec.hidden_size * spec.vocab_size # T*H*V
+
+    total_flops = qkv_o_proj_flops + attention_flops + ffn_or_moe_flops + lm_head_flops
+
+    return {
+        "qkv_o_proj": qkv_o_proj_flops,
+        "attention": attention_flops,
+        "ffn_or_moe": ffn_or_moe_flops,
+        "lm_head": lm_head_flops,
+        "total_flops": total_flops
+    }
 
 def weight_bytes(spec: ModelSpec) -> WeightBytesSummary:
     """核算模型静态权重字节分解（要求与微型模型实际参数字节 0 偏差）。
@@ -283,10 +310,31 @@ def weight_bytes(spec: ModelSpec) -> WeightBytesSummary:
        必须与 `actual_module_weight_bytes(TinyDecoder(cfg))` 精确 0 字节偏差。
     9. 验收标准：见 `实习规划.md` 题 03 与 `tests/test_ledger.py`。
     """
-    raise NotImplementedError(
-        "TODO(Q03-LEDGER-2): Compute exact static weight byte breakdown matching PyTorch parameter storage"
+    # raise NotImplementedError(
+    #     "TODO(Q03-LEDGER-2): Compute exact static weight byte breakdown matching PyTorch parameter storage"
+    # )
+    embedding = spec.vocab_size * spec.hidden_size
+    Norm = spec.num_layers * spec.norms_per_layer * spec.hidden_size
+    if spec.has_final_norm:
+        Norm += spec.hidden_size
+    qkv_o = 4 * spec.num_layers * spec.hidden_size * spec.head_dim * spec.num_q_heads
+    if spec.num_kv_heads != spec.num_q_heads:
+        qkv_o -= 2 * spec.num_layers * spec.hidden_size * spec.head_dim * (spec.num_q_heads - spec.num_kv_heads)
+    router = spec.num_layers * spec.hidden_size * spec.num_experts if spec.is_moe else 0
+    single_expert = 3 * spec.hidden_size * spec.ffn_hidden_size
+    ffn_or_all_experts = spec.num_layers * spec.num_experts * single_expert if spec.is_moe else spec.num_layers * single_expert
+    lm_head = spec.hidden_size * spec.vocab_size if not spec.tie_word_embeddings else 0
+    total = embedding + Norm + qkv_o + router + ffn_or_all_experts + lm_head
+    return WeightBytesSummary(
+        embedding_bytes=embedding * spec.dtype_bytes,
+        norm_bytes=Norm * spec.dtype_bytes,
+        qkv_o_bytes=qkv_o * spec.dtype_bytes,
+        router_bytes=router * spec.dtype_bytes, 
+        single_expert_bytes=single_expert * spec.dtype_bytes,
+        ffn_or_all_experts_bytes=ffn_or_all_experts * spec.dtype_bytes,
+        lm_head_bytes=lm_head * spec.dtype_bytes,
+        total_bytes=total * spec.dtype_bytes,
     )
-
 
 def kv_bytes(
     spec: ModelSpec,
@@ -313,9 +361,27 @@ def kv_bytes(
        `block_rounded_kv_bytes > effective_kv_bytes`（反映尾块内部碎片）。
     4. 验收标准：见 `tests/test_ledger.py`。
     """
-    raise NotImplementedError(
-        "TODO(Q03-LEDGER-3): Compute per-token, effective, and block-rounded KV cache bytes"
-    )
+    # raise NotImplementedError(
+    #     "TODO(Q03-LEDGER-3): Compute per-token, effective, and block-rounded KV cache bytes"
+    # )
+
+    bytes_per_token = 2 * spec.num_kv_heads * spec.head_dim  * spec.dtype_bytes * spec.num_layers
+    effective_kv_bytes = bytes_per_token * seq_len * batch_size
+    if block_size is not None and block_size > 0:
+        rounded_tokens_per_req = ((seq_len + block_size - 1) // block_size) * block_size
+    else:
+        rounded_tokens_per_req = seq_len
+    block_rounded_kv_bytes = bytes_per_token * rounded_tokens_per_req * batch_size
+
+    return KVBytesSummary(
+        bytes_per_token=bytes_per_token,
+        effective_kv_bytes=effective_kv_bytes,
+        block_rounded_kv_bytes=block_rounded_kv_bytes,
+        effective_tokens_per_req=seq_len,
+        rounded_tokens_per_req=rounded_tokens_per_req,
+        batch_size=batch_size,
+        block_size=block_size
+    )   
 
 
 def decode_traffic(
@@ -346,10 +412,34 @@ def decode_traffic(
     4. `total_read_bytes == non_expert_weight_read_bytes + unique_expert_weight_read_bytes + kv_history_read_bytes`。
     5. 验收标准：见 `tests/test_ledger.py`。
     """
-    raise NotImplementedError(
-        "TODO(Q03-LEDGER-4): Compute single-step decode capacity, deduplicated read traffic, and new KV writes"
-    )
+    # raise NotImplementedError(
+    #     "TODO(Q03-LEDGER-4): Compute single-step decode capacity, deduplicated read traffic, and new KV writes"
+    # )
+    resident_weight_bytes = weight_bytes(spec).total_bytes
+    resident_kv_bytes = kv_bytes(spec, seq_len=history_len + 1, batch_size=batch_size).effective_kv_bytes
+    if active_unique_experts_per_layer is not None:
+        unique_experts_per_layer = active_unique_experts_per_layer
+    else:
+        unique_experts_per_layer = min(spec.num_experts, batch_size * spec.top_k) if spec.is_moe else 1
+    unique_expert_weight_read_bytes = unique_experts_per_layer * spec.num_layers * weight_bytes(spec).single_expert_bytes
 
+    non_expert_weight_read_bytes = resident_weight_bytes - weight_bytes(spec).ffn_or_all_experts_bytes
+    kv_history_read_bytes = kv_bytes(spec, seq_len=history_len, batch_size=batch_size).effective_kv_bytes
+    total_read_bytes = non_expert_weight_read_bytes + unique_expert_weight_read_bytes + kv_history_read_bytes
+    kv_new_write_bytes = kv_bytes(spec, seq_len=1,batch_size=batch_size).effective_kv_bytes
+
+    return DecodeTrafficSummary(
+        resident_weight_bytes=resident_weight_bytes,
+        resident_kv_bytes=resident_kv_bytes,
+        non_expert_weight_read_bytes=non_expert_weight_read_bytes,
+        unique_expert_weight_read_bytes=unique_expert_weight_read_bytes,
+        kv_history_read_bytes=kv_history_read_bytes,
+        total_read_bytes=total_read_bytes,
+        kv_new_write_bytes=kv_new_write_bytes,
+        unique_experts_per_layer=unique_experts_per_layer,
+        batch_size=batch_size,
+        history_len=history_len
+    )
 
 def pool_slots(
     budget_mib: float,
@@ -376,10 +466,27 @@ def pool_slots(
       - `budget_mib = 2304` -> `resident_slots = 768`, `remainder_mib = 0.0`
     - 当预算超过全驻留所需字节时，`resident_slots` 应封顶于 `total_experts`。
     """
-    raise NotImplementedError(
-        "TODO(Q03-LEDGER-5): Compute resident expert slot count, alignment remainder, and resident ratio"
-    )
+    # raise NotImplementedError(
+    #     "TODO(Q03-LEDGER-5): Compute resident expert slot count, alignment remainder, and resident ratio"
+    # )
+    if total_experts <= 0:
+        raise ValueError("total_experts must be greater than 0")
+    resident_slots= min(total_experts, int(budget_mib * MIB)//single_expert_bytes)
+    total_allocate_slots = resident_slots + temp_slots
+    remainder_bytes = int(budget_mib * MIB) - resident_slots * single_expert_bytes
+    remainder_mib = remainder_bytes / MIB
+    resident_ratio = resident_slots / total_experts
 
+    return PoolSlotsSummary(
+        budget_mib=budget_mib,
+        single_expert_bytes=single_expert_bytes,
+        resident_slots=resident_slots,
+        temp_slots=temp_slots,
+        total_allocated_slots=total_allocate_slots,
+        remainder_bytes=remainder_bytes,
+        remainder_mib=remainder_mib,
+        resident_ratio=resident_ratio
+    )
 
 def mla_kv_comparison(
     mla: MLASpec,
@@ -404,10 +511,32 @@ def mla_kv_comparison(
       直观展示“为何 MLA 紧凑保存若未做权重吸收、走展开路径执行，无法等比例降低读取流量”。
     - 验收标准：见 `实习规划.md` 题 03 与 `tests/test_ledger.py`。
     """
-    raise NotImplementedError(
-        "TODO(Q03-LEDGER-6): Return (compact_row, expanded_row) comparing MLA compact storage vs expanded read traffic"
-    )
+    # raise NotImplementedError(
+    #     "TODO(Q03-LEDGER-6): Return (compact_row, expanded_row) comparing MLA compact storage vs expanded read traffic"
+    # )
+    bytes_per_token_compact = (mla.kv_lora_rank + mla.qk_rope_head_dim) * mla.num_layers * mla.dtype_bytes
+    resident_kv_bytes_compact = bytes_per_token_compact * history_len * batch_size
+    decode_history_read_bytes_compact = bytes_per_token_compact * history_len * batch_size
+    decode_new_write_bytes_compact = bytes_per_token_compact * 1 * batch_size
 
+    bytes_per_token_expanded = (mla.qk_nope_head_dim + mla.qk_rope_head_dim + mla.v_head_dim) * mla.num_heads * mla.num_layers * mla.dtype_bytes
+    resident_kv_bytes_expanded = bytes_per_token_expanded * history_len * batch_size
+    decode_history_read_bytes_expanded = bytes_per_token_expanded * history_len * batch_size
+    decode_new_write_bytes_expanded = bytes_per_token_expanded * 1 * batch_size
+
+    return(MLAComparisonRow(
+        path="compact",
+        bytes_per_token=bytes_per_token_compact,
+        resident_kv_bytes=resident_kv_bytes_compact,
+        decode_history_read_bytes=decode_history_read_bytes_compact,
+        decode_new_write_bytes=decode_new_write_bytes_compact
+    ), MLAComparisonRow(
+        path="expanded",
+        bytes_per_token=bytes_per_token_expanded,
+        resident_kv_bytes=resident_kv_bytes_expanded,
+        decode_history_read_bytes=decode_history_read_bytes_expanded,
+        decode_new_write_bytes=decode_new_write_bytes_expanded
+    ))
 
 # ---------------------------------------------------------------------------
 # CLI 账本导出外壳（AI 完整实现，产出 results/raw/03/ledger.csv）

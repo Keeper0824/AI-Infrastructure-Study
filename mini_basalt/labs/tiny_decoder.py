@@ -309,10 +309,12 @@ class Block(nn.Module):
         # raise NotImplementedError(
         #     "TODO(Q01-TINY-6): Implement Pre-Norm residual Decoder Block forward pass"
         # )
+        residual = x
         x=self.attn_norm(x)
-        x=x+self.attn(x,past_kv=past_kv)
+        x=residual+self.attn(x,past_kv=past_kv)
+        residual = x
         x=self.mlp_norm(x)
-        x=x+self.mlp(x)
+        x=residual+self.mlp(x)
         return x
 
 

@@ -92,9 +92,14 @@ def compute_arithmetic_intensity(flops: float, bytes_moved: float) -> float:
     - 返回浮点数 `AI`（FLOP/byte）。
     - 验收标准：见 `实习规划.md` 题 04 与 `tests/test_roofline.py`。
     """
-    raise NotImplementedError(
-        "TODO(Q04-ROOF-1): Compute arithmetic intensity AI (FLOP/byte) with input validation"
-    )
+    # raise NotImplementedError(
+    #     "TODO(Q04-ROOF-1): Compute arithmetic intensity AI (FLOP/byte) with input validation"
+    # )
+    if flops < 0.0:
+        raise ValueError("flops must be non-negative")
+    if bytes_moved <= 0.0:
+        raise ValueError("bytes_moved must be positive")
+    return flops / bytes_moved
 
 
 def compute_ridge_point(
@@ -109,9 +114,14 @@ def compute_ridge_point(
     - 非正输入抛出 `ValueError`。
     - 返回浮点数 `AI*`（FLOP/byte）。
     """
-    raise NotImplementedError(
-        "TODO(Q04-ROOF-2): Compute hardware ridge arithmetic intensity AI* = P_sust / BW_sust"
-    )
+    # raise NotImplementedError(
+    #     "TODO(Q04-ROOF-2): Compute hardware ridge arithmetic intensity AI* = P_sust / BW_sust"
+    # )
+    if peak_sust_flops_per_s <= 0.0:
+        raise ValueError("peak_sust_flops_per_s must be positive")
+    if bw_sust_bytes_per_s <= 0.0:
+        raise ValueError("bw_sust_bytes_per_s must be positive")
+    return peak_sust_flops_per_s / bw_sust_bytes_per_s
 
 
 def predict_time_floor(
@@ -143,8 +153,35 @@ def predict_time_floor(
       应如实归因，绝不强行贴 `"memory-bound"` 标签。
     - 验收标准：见 `实习规划.md` 题 04 与 `tests/test_roofline.py`。
     """
-    raise NotImplementedError(
-        "TODO(Q04-ROOF-3): Predict compute/memory bounds, t_floor_ms, and bottleneck regime"
+    # raise NotImplementedError(
+    #     "TODO(Q04-ROOF-3): Predict compute/memory bounds, t_floor_ms, and bottleneck regime"
+    # )
+    if flops < 0.0:
+        raise ValueError("flops must be non-negative")
+    if bytes_moved <= 0.0:
+        raise ValueError("bytes_moved must be positive")
+    if calibration.peak_sust_flops_per_s <= 0.0:
+        raise ValueError("calibration.peak_sust_flops_per_s must be positive")
+    if calibration.bw_sust_bytes_per_s <= 0.0:
+        raise ValueError("calibration.bw_sust_bytes_per_s must be positive")
+    
+    return RooflinePoint(
+        label=label,
+        phase=phase,
+        batch_size=batch_size,
+        seq_len=seq_len,
+        flops=flops,
+        bytes_moved=bytes_moved,
+        arithmetic_intensity=compute_arithmetic_intensity(flops, bytes_moved),
+        ai_ridge=compute_ridge_point(calibration.peak_sust_flops_per_s, calibration.bw_sust_bytes_per_s),
+        t_compute_ms=(flops / calibration.peak_sust_flops_per_s) * 1000.0,
+        t_memory_ms=(bytes_moved / calibration.bw_sust_bytes_per_s) * 1000.0,
+        t_floor_ms=max((flops / calibration.peak_sust_flops_per_s) * 1000.0, (bytes_moved / calibration.bw_sust_bytes_per_s) * 1000.0),
+        predicted_regime=(
+            "ridge" if abs(compute_arithmetic_intensity(flops, bytes_moved) - compute_ridge_point(calibration.peak_sust_flops_per_s, calibration.bw_sust_bytes_per_s))/compute_ridge_point(calibration.peak_sust_flops_per_s, calibration.bw_sust_bytes_per_s) <= ridge_rel_tol
+            else "compute-bound" if compute_arithmetic_intensity(flops, bytes_moved) > compute_ridge_point(calibration.peak_sust_flops_per_s, calibration.bw_sust_bytes_per_s)
+            else "memory-bound"
+        )
     )
 
 

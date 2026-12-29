@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+import copy
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -26,6 +27,7 @@ from analysis.common import (  # noqa: E402
     write_csv,
     write_json,
     write_manifest,
+    time_callable,
 )
 from analysis.ledger import (  # noqa: E402
     decode_traffic,
@@ -86,10 +88,30 @@ def calibrate_gemm_tflops(
     - 禁止在被测函数体内插入逐算子同步；使用 `time_callable` 获取 CUDA Event + 边界同步墙钟中位数。
     - 验收标准：见 `实习规划.md` 题 04 与 `tests/test_roofline.py`。
     """
-    raise NotImplementedError(
-        "TODO(Q04-BENCH-1): Benchmark dense GEMM to calibrate sustained P_sust (FLOP/s & TFLOP/s)"
-    )
-
+    # raise NotImplementedError(
+    #     "TODO(Q04-BENCH-1): Benchmark dense GEMM to calibrate sustained P_sust (FLOP/s & TFLOP/s)"
+    # )
+    if m <= 0 or n <= 0 or k <= 0:
+        raise ValueError(f"Invalid GEMM shape: m={m}, n={n}, k={k} must all be positive integers.")
+    with torch.inference_mode():
+        O = torch.empty((m, n), dtype=dtype, device=device)
+        A = torch.rand((m, k), dtype=dtype, device=device)
+        B = torch.rand((k, n), dtype=dtype, device=device)
+        dev = torch.device(device)
+        flops = 2 * m * n * k
+        time = time_callable(lambda: torch.mm(A, B, out=O), warmup=warmup, repeat=repeat,use_cuda=(dev.type == "cuda"))
+        cuda_ms_median = float(time.cuda_ms_median) if time.cuda_ms_median is not None else None
+        wall_ms_median = float(time.wall_ms_median) if time.wall_ms_median is not None else None
+        sustained_flops_per_s = flops / (cuda_ms_median * 1e-3) if cuda_ms_median is not None else flops / (wall_ms_median * 1e-3)
+        return {
+            "sustained_flops_per_s": sustained_flops_per_s,
+            "sustained_tflops": sustained_flops_per_s / 1e12,
+            "cuda_ms_median": cuda_ms_median,
+            "wall_ms_median": wall_ms_median,
+            "flops": flops,
+            "shape": [m, n, k],
+            "dtype": str(dtype),
+        }
 
 def calibrate_memory_bandwidth_gbps(
     buffer_bytes: int,
@@ -115,9 +137,34 @@ def calibrate_memory_bandwidth_gbps(
     2. 缓冲区尺寸过小会命中 L2 Cache，测出虚高的伪显存带宽；当 `buffer_bytes <= 0` 抛 `ValueError`。
     3. 验收标准：见 `实习规划.md` 题 04 与 `tests/test_roofline.py`。
     """
-    raise NotImplementedError(
-        "TODO(Q04-BENCH-2): Benchmark >L2 streaming array copy to calibrate sustained BW_sust (B/s & GB/s)"
-    )
+    if buffer_bytes <= 0:
+        raise ValueError(f"Invalid buffer size: buffer_bytes={buffer_bytes} must be a positive integer.")
+    if buffer_bytes // torch.empty((), dtype=dtype).element_size() <= 0:
+        raise ValueError(f"Invalid buffer size: buffer_bytes={buffer_bytes} is too small for dtype={dtype}.")
+    # raise NotImplementedError(
+    #     "TODO(Q04-BENCH-2): Benchmark >L2 streaming array copy to calibrate sustained BW_sust (B/s & GB/s)"
+    # )
+    dev = torch.device(device)
+    with torch.inference_mode():
+        src = torch.rand(buffer_bytes//torch.empty((), dtype=dtype).element_size(), dtype=dtype, device=device)
+        dst = torch.empty(buffer_bytes//torch.empty((), dtype=dtype).element_size(), dtype=dtype, device=device)
+        time = time_callable(
+            lambda: dst.copy_(src),
+            warmup=warmup,
+            repeat=repeat,
+            use_cuda=(dev.type == "cuda"),
+            )
+        cuda_ms_median = float(time.cuda_ms_median) if time.cuda_ms_median is not None else None
+        wall_ms_median = float(time.wall_ms_median) if time.wall_ms_median is not None else None
+        sustained_bytes_per_s = (2 * buffer_bytes) / (cuda_ms_median * 1e-3) if cuda_ms_median is not None else (2 * buffer_bytes) / (wall_ms_median * 1e-3)
+        return {
+            "sustained_bytes_per_s": sustained_bytes_per_s,
+            "sustained_gbps": sustained_bytes_per_s / 1e9,
+            "buffer_bytes": buffer_bytes,
+            "total_traffic_bytes": 2 * buffer_bytes,
+            "cuda_ms_median": cuda_ms_median,
+            "wall_ms_median": wall_ms_median,
+        }
 
 
 def benchmark_prefill_and_decode_split(
@@ -151,10 +198,49 @@ def benchmark_prefill_and_decode_split(
     3. 正式轮先预热再重复 `repeat` 次（建议 `>= 5`），不把冷启动计入稳态。
     4. 验收标准：见 `实习规划.md` 题 04 与 `tests/test_roofline.py`。
     """
-    raise NotImplementedError(
-        "TODO(Q04-BENCH-3): Measure isolated pure Prefill and fixed-KV single-step Decode latencies"
-    )
+    # raise NotImplementedError(
+    #     "TODO(Q04-BENCH-3): Measure isolated pure Prefill and fixed-KV single-step Decode latencies"
+    # )
+    if seq_len < 1 or batch_size < 1:
+        raise ValueError(f"Invalid seq_len={seq_len} or batch_size={batch_size}: must be >= 1.")
+    model.eval()
+    model.to(device)
+    dev = torch.device(device)
+    is_tiny_decoder = hasattr(model, "make_kv_cache")
+    with torch.inference_mode():
+        p = torch.randint(0, vocab_size, (batch_size, seq_len), dtype=torch.long, device=device)
+        if is_tiny_decoder:
+            prefill_time = time_callable(lambda: model(input_ids=p, past_kv=model.make_kv_cache()), warmup=warmup, repeat=repeat, use_cuda=(dev.type == "cuda"))
+        else:
+            prefill_time = time_callable(lambda: model(input_ids=p, use_cache=True),warmup=warmup, repeat=repeat, use_cuda=(dev.type == "cuda"))
+        prefill_cuda_ms_median = float(prefill_time.cuda_ms_median) if prefill_time.cuda_ms_median is not None else None
+        prefill_wall_ms_median = float(prefill_time.wall_ms_median) if prefill_time.wall_ms_median is not None else None
 
+        if is_tiny_decoder:
+            past_kv = model.make_kv_cache()
+            model(input_ids=p, past_kv=past_kv)  # 预填充 KV
+        else:
+            past_kv = model(input_ids=p, use_cache=True).past_key_values  # 预填充 KV
+        next_token_input = torch.randint(0, vocab_size, (batch_size, 1), dtype=torch.long, device=device)
+        sanpshot_kv = [copy.deepcopy(past_kv) for _ in range(warmup + repeat)]  # 深拷贝 KV 快照，避免原地 append 污染后续轮次
+        kv_iter = iter(sanpshot_kv)
+        if is_tiny_decoder:
+            decode_time = time_callable(lambda: model(input_ids=next_token_input, past_kv=next(kv_iter)), warmup=warmup, repeat=repeat, use_cuda=(dev.type == "cuda"))
+        else:
+            decode_time = time_callable(lambda: model(input_ids=next_token_input, past_key_values=next(kv_iter), use_cache=True), warmup=warmup, repeat=repeat, use_cuda=(dev.type == "cuda"))
+        decode_cuda_ms_median = float(decode_time.cuda_ms_median) if decode_time.cuda_ms_median is not None else None
+        decode_wall_ms_median = float(decode_time.wall_ms_median) if decode_time.wall_ms_median is not None else None
+        
+        return {
+            "seq_len": seq_len,
+            "batch_size": batch_size,
+            "prefill_cuda_ms_median": prefill_cuda_ms_median,
+            "prefill_wall_ms_median": prefill_wall_ms_median,
+            "prefill_timing": prefill_time.to_dict(),
+            "decode_cuda_ms_median": decode_cuda_ms_median,
+            "decode_wall_ms_median": decode_wall_ms_median,
+            "decode_timing": decode_time.to_dict(),
+        }
 
 # ---------------------------------------------------------------------------
 # 校准 + 扫描 + 落盘 CLI 编排外壳（AI 完整实现）

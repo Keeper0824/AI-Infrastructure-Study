@@ -86,16 +86,19 @@ class KVCache:
             raise ValueError(f"Invalid input: k.shape[3]={k.shape[3]}, v.shape[3]={v.shape[3]}, expected {self.head_dim}")
         if k.shape[0] != v.shape[0] or k.shape[2] != v.shape[2] or k.dtype != v.dtype or k.device != v.device:
             raise ValueError(f"Invalid input: k and v must have same batch, time, dtype, device")
+        if k.shape[2] < 1:
+            raise ValueError(f"Invalid input: k.shape[2]={k.shape[2]}, expected >= 1")
 
         if self._keys[layer_idx] is None:
             self._keys[layer_idx] = k
             self._values[layer_idx] = v
         else:
+            if k.shape[0] != self._keys[layer_idx].shape[0] or k.dtype != self._keys[layer_idx].dtype or k.device != self._keys[layer_idx].device:
+                raise ValueError(f"Invalid input: k batch/dtype/device mismatch with cached k")
             k_all = torch.cat([self._keys[layer_idx], k], dim=2)
             v_all = torch.cat([self._values[layer_idx], v], dim=2)
             self._keys[layer_idx] = k_all
             self._values[layer_idx] = v_all
-
         return self._keys[layer_idx], self._values[layer_idx]
 
     def get(self, layer_idx: int) -> tuple[torch.Tensor, torch.Tensor] | None:
